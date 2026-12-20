@@ -13,8 +13,8 @@ TFT_eSPI tft = TFT_eSPI();
 uint8_t currentBrightness = BRIGHTNESS_FULL;
 DisplayState displayState = DisplayState::Active;
 uint32_t displayTimeoutSec = 30;
+bool displayAutoSleepEnabled = false;
 uint32_t lastTouchActivityMs = 0;
-uint32_t displayWakeIgnoreTouchUntilMs = 0;
 uint32_t lastLvglTickMs = 0;
 
 // --- File-local state ---
@@ -27,7 +27,6 @@ uint32_t lastTouchDebugMs = 0;
 lv_point_t lastTouchPoint{};
 bool hasLastTouchPoint = false;
 uint8_t stableTouchSamples = 0;
-bool touchSessionActive = false;
 
 constexpr uint8_t BACKLIGHT_LEDC_CHANNEL = 0;
 constexpr uint32_t BACKLIGHT_LEDC_FREQ = 5000;
@@ -56,29 +55,10 @@ void wakeDisplay() {
     return;
   }
 
-  if (displayState == DisplayState::Screensaver) {
-    hideScreensaver();
-  }
-
+  hideScreensaver();
   setDisplayBrightness(BRIGHTNESS_FULL);
   displayState = DisplayState::Active;
-  displayWakeIgnoreTouchUntilMs = millis() + 300;
-  resetIdleTimer();
   Serial.println("[HW] Display woke");
-}
-
-void checkIdleTimeout() {
-  if (displayState != DisplayState::Active) {
-    return;
-  }
-  if (displayTimeoutSec == 0) {
-    return;
-  }
-
-  const uint32_t elapsed = millis() - lastTouchActivityMs;
-  if (elapsed >= displayTimeoutSec * 1000UL) {
-    showScreensaver();
-  }
 }
 
 void setupDisplay() {
@@ -168,70 +148,31 @@ void touchRead(lv_indev_drv_t *drv, lv_indev_data_t *data) {
   return;
 #endif
   const uint32_t now = millis();
-  const int irqLevel = digitalRead(PinConfig::TOUCH_IRQ_PIN);
   const bool touched = touch.touched();
+  const TS_Point rawPoint = touched ? touch.getPoint() : TS_Point();
+  const bool pressed = touched && rawPoint.z >= PinConfig::TOUCH_PRESSURE_MIN;
 
   if (PinConfig::TOUCH_DEBUG_MODE && now - lastTouchDebugMs >= PinConfig::TOUCH_DEBUG_INTERVAL_MS) {
+    const int irqLevel = digitalRead(PinConfig::TOUCH_IRQ_PIN);
     if (touched) {
-      const TS_Point debugPoint = touch.getPoint();
       Serial.printf("[TOUCHDBG] irq=%d touched=%d raw=(%d,%d,%d) stable=%u\n", irqLevel, touched,
-                    debugPoint.x, debugPoint.y, debugPoint.z, stableTouchSamples);
+                    rawPoint.x, rawPoint.y, rawPoint.z, stableTouchSamples);
     } else {
       Serial.printf("[TOUCHDBG] irq=%d touched=%d stable=%u\n", irqLevel, touched, stableTouchSamples);
     }
     lastTouchDebugMs = now;
   }
 
-  // IRQ is active-low for XPT2046. Treat as a hint; some boards/wiring setups
-  // keep this line unreliable while touched() still reports valid state.
-  if (irqLevel == HIGH && !touched) {
+  if (handleDisplayWakeTouch(pressed, now) || !pressed) {
     hasLastTouchPoint = false;
     stableTouchSamples = 0;
-    touchSessionActive = false;
-    data->state = LV_INDEV_STATE_RELEASED;
-    return;
-  }
-
-  if (!touched) {
-    hasLastTouchPoint = false;
-    stableTouchSamples = 0;
-    touchSessionActive = false;
-    data->state = LV_INDEV_STATE_RELEASED;
-    return;
-  }
-
-  const TS_Point rawPoint = touch.getPoint();
-  if (rawPoint.z < PinConfig::TOUCH_PRESSURE_MIN) {
-    stableTouchSamples = 0;
-    touchSessionActive = false;
     data->state = LV_INDEV_STATE_RELEASED;
     return;
   }
 
   lv_point_t mappedPoint{};
-
-  if (displayState == DisplayState::Sleeping) {
-    Serial.println("[TOUCH] Wake from sleep");
-    wakeDisplay();
-    data->state = LV_INDEV_STATE_RELEASED;
-    return;
-  }
-
-  if (displayState == DisplayState::Screensaver) {
-    Serial.println("[TOUCH] Wake from screensaver");
-    wakeDisplay();
-    data->state = LV_INDEV_STATE_RELEASED;
-    return;
-  }
-
-  if (millis() < displayWakeIgnoreTouchUntilMs) {
-    data->state = LV_INDEV_STATE_RELEASED;
-    return;
-  }
-
   if (!mapTouchPoint(rawPoint, mappedPoint)) {
     stableTouchSamples = 0;
-    touchSessionActive = false;
     data->state = LV_INDEV_STATE_RELEASED;
     return;
   }
@@ -242,7 +183,6 @@ void touchRead(lv_indev_drv_t *drv, lv_indev_data_t *data) {
     if (abs(mappedPoint.x - lastTouchPoint.x) > kMaxStepPx ||
         abs(mappedPoint.y - lastTouchPoint.y) > kMaxStepPx) {
       stableTouchSamples = 0;
-      touchSessionActive = false;
       data->state = LV_INDEV_STATE_RELEASED;
       return;
     }
@@ -257,10 +197,7 @@ void touchRead(lv_indev_drv_t *drv, lv_indev_data_t *data) {
     return;
   }
 
-  if (!touchSessionActive) {
-    resetIdleTimer();
-    touchSessionActive = true;
-  }
+  resetIdleTimer();
 
   if (now - lastTouchLogMs >= 150) {
     Serial.printf("[TOUCH] raw=(%d,%d,%d) mapped=(%d,%d)\n", rawPoint.x, rawPoint.y, rawPoint.z,

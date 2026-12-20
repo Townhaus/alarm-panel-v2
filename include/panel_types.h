@@ -8,6 +8,7 @@ enum class DisplayState {
   Active,
   Screensaver,
   Sleeping,
+  AutoSleeping,
 };
 
 enum class AlarmTarget {

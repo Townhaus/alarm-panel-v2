@@ -30,6 +30,10 @@ QuickAction selectedQuick = QuickAction::Individual;
 AlarmTarget selectedTarget = AlarmTarget::Perimeter;
 AlarmAction selectedAction = AlarmAction::Disarm;
 uint32_t lastClock = 0;
+constexpr uint32_t autoSleepMs = 30 * 60 * 1000UL;
+constexpr uint32_t doubleTapMs = 500;
+constexpr uint32_t wakeReleaseMs = 25;
+bool firstWakeTapPending = false;
 
 AlarmLifecycleState stateFor(AlarmTarget target) {
   return parseAlarmLifecycleState(targetState(target));
@@ -292,9 +296,11 @@ void setupUi() {
   label(screensaver, "HOME / IDLE", 8, 12, 224);
   saverClock = label(screensaver, "--:--", 40, 125, 160, 60);
   lv_obj_set_style_text_font(saverClock, &panel_mono_40, 0);
+  lv_obj_set_style_text_align(saverClock, LV_TEXT_ALIGN_CENTER, 0);
   weatherLabel = label(screensaver, "", 8, 210, 224, 36);
   lv_obj_set_style_text_align(weatherLabel, LV_TEXT_ALIGN_CENTER, 0);
-  label(screensaver, "TOUCH TO WAKE", 8, 280, 224);
+  auto *wakeHint = label(screensaver, "TOUCH TO WAKE", 8, 280, 224);
+  lv_obj_set_style_text_align(wakeHint, LV_TEXT_ALIGN_CENTER, 0);
   visible(screensaver, false);
   triggered = box(root, 0, 0, width, 320);
   lv_obj_set_style_bg_color(triggered, lv_color_hex(0x9B2226), 0);
@@ -395,6 +401,55 @@ void showScreensaver() {
   setDisplayBrightness(BRIGHTNESS_DIM); displayState = DisplayState::Screensaver;
 }
 void hideScreensaver() { visible(screensaver, false); resetIdleTimer(); }
+void checkIdleTimeout() {
+  const uint32_t elapsed = millis() - lastTouchActivityMs;
+  const bool idleScreenVisible = displayState == DisplayState::Screensaver;
+  if (displayState != DisplayState::Active && !idleScreenVisible) return;
+
+  if (displayAutoSleepEnabled && elapsed >= autoSleepMs && !workflow.busy() && !wasTriggered) {
+    if (!idleScreenVisible) showScreensaver();
+    firstWakeTapPending = false;
+    setDisplayBrightness(BRIGHTNESS_OFF);
+    displayState = DisplayState::AutoSleeping;
+  } else if (!idleScreenVisible && displayTimeoutSec && elapsed / 1000 >= displayTimeoutSec) {
+    showScreensaver();
+  }
+}
+bool handleDisplayWakeTouch(bool pressed, uint32_t now) {
+  static uint32_t firstTapMs = 0;
+  static uint32_t releaseStartedMs = 0;
+  static bool wakePressHeld = false;
+  static bool releaseStarted = false;
+
+  if (firstWakeTapPending && now - firstTapMs > doubleTapMs) {
+    firstWakeTapPending = false;
+  }
+  if (wakePressHeld) {
+    if (pressed) {
+      releaseStarted = false;
+    } else if (!releaseStarted) {
+      releaseStarted = true;
+      releaseStartedMs = now;
+    } else if (now - releaseStartedMs >= wakeReleaseMs) {
+      wakePressHeld = false;
+    }
+    return true;
+  }
+
+  if (displayState == DisplayState::Active) return false;
+  if (!pressed) return true;
+
+  wakePressHeld = true;
+  releaseStarted = false;
+  if (displayState != DisplayState::AutoSleeping || firstWakeTapPending) {
+    firstWakeTapPending = false;
+    wakeDisplay();
+  } else {
+    firstWakeTapPending = true;
+    firstTapMs = now;
+  }
+  return true;
+}
 void checkTriggeredState() {
   const bool active = isTriggeredState(stateFor(AlarmTarget::Perimeter)) ||
                       isTriggeredState(stateFor(AlarmTarget::Interior)) || isTriggeredState(stateFor(AlarmTarget::Garage));

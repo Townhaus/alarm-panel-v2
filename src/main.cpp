@@ -23,6 +23,7 @@ constexpr uint32_t WATCHDOG_TIMEOUT_SEC = 30;
 constexpr char NVS_NAMESPACE[] = "alarm-panel";
 constexpr char NVS_KEY_TIMEOUT[] = "dispTimeout";
 constexpr char NVS_KEY_BRIGHTNESS[] = "brightness";
+constexpr char NVS_KEY_AUTO_SLEEP[] = "autoSleep";
 
 #if defined(WOKWI_SIM)
 constexpr char WIFI_SSID_RUNTIME[] = "Wokwi-GUEST";
@@ -42,6 +43,7 @@ constexpr uint16_t MQTT_PORT_RUNTIME = Secrets::MQTT_PORT;
 void loadSettings() {
   preferences.begin(NVS_NAMESPACE, true);
   displayTimeoutSec = preferences.getUInt(NVS_KEY_TIMEOUT, 30);
+  displayAutoSleepEnabled = preferences.getBool(NVS_KEY_AUTO_SLEEP, false);
   uint8_t savedBrightness = preferences.getUChar(NVS_KEY_BRIGHTNESS, BRIGHTNESS_FULL);
   preferences.end();
 
@@ -56,6 +58,7 @@ void loadSettings() {
 void saveSettings() {
   preferences.begin(NVS_NAMESPACE, false);
   preferences.putUInt(NVS_KEY_TIMEOUT, displayTimeoutSec);
+  preferences.putBool(NVS_KEY_AUTO_SLEEP, displayAutoSleepEnabled);
   preferences.putUChar(NVS_KEY_BRIGHTNESS, currentBrightness);
   preferences.end();
   Serial.println("[NVS] Settings saved");
@@ -121,8 +124,10 @@ void connectWifi() {
 
   uint8_t retries = 0;
   while (WiFi.status() != WL_CONNECTED && retries < 40) {
-    feedWatchdog();
-    delay(500);
+    const uint32_t waitStarted = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - waitStarted < 500) {
+      loopLvgl();
+    }
     Serial.print(".");
     ++retries;
   }
@@ -154,8 +159,8 @@ void ensureConnectivity() {
     return;
   }
 
-  lastMqttReconnectAttemptMs = now;
   connectMqtt();
+  lastMqttReconnectAttemptMs = millis();
 }
 }  // namespace
 
@@ -170,6 +175,9 @@ void setup() {
   setupTouch();
   setupLvgl();
   setupWatchdog();
+  // Keep broker retries from monopolizing the loop that reads touch input.
+  wifiClient.setTimeout(1);
+  mqttClient.setSocketTimeout(1);
   mqttClient.setServer(MQTT_HOST_RUNTIME, MQTT_PORT_RUNTIME);
   mqttClient.setBufferSize(1152); // Room for event JSON including sensor metadata.
   mqttClient.setCallback(mqttCallback);
