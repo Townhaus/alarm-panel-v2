@@ -33,8 +33,8 @@ extern TFT_eSPI tft;
 extern uint8_t currentBrightness;
 extern DisplayState displayState;
 extern uint32_t displayTimeoutSec;
+extern bool displayAutoSleepEnabled;
 extern uint32_t lastTouchActivityMs;
-extern uint32_t displayWakeIgnoreTouchUntilMs;
 extern uint32_t lastLvglTickMs;
 
 // --- Extern globals: mqtt.cpp ---
@@ -59,7 +59,6 @@ void saveSettings();
 void setDisplayBrightness(uint8_t brightness);
 void wakeDisplay();
 void resetIdleTimer();
-void checkIdleTimeout();
 void setupDisplay();
 void setupTouch();
 void displayFlush(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t *colorP);
@@ -79,6 +78,8 @@ void loopLvgl();
 void showToast(const char *message);
 void showScreensaver();
 void hideScreensaver();
+void checkIdleTimeout();
+bool handleDisplayWakeTouch(bool pressed, uint32_t now);
 void checkTriggeredState();
 void updateAlarmLabels();
 void updateWeatherDisplay();

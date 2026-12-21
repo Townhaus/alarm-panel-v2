@@ -266,6 +266,15 @@ Current behavior:
 
 ## Display Sleep
 
+With MQTT discovery enabled, Home Assistant shows an **Alarm panel auto-sleep display** switch.
+The panel saves the setting across restarts. It defaults to off.
+
+- On: the backlight turns off after 30 minutes without touch. Double-tap within half a second to wake. Both taps are consumed before they reach any controls.
+- Off: the configured idle clock behavior continues. Turning auto-sleep off while the backlight is off restores the idle clock, or the home screen when the idle clock is disabled.
+- An alarm trigger still wakes the display. The timer and gesture run on the panel.
+
+The switch takes `ON` and `OFF` on `home/keypad/display/auto_sleep/set` and reports its saved setting on `home/keypad/display/auto_sleep/state`.
+
 The display backlight can be controlled over MQTT using:
 
 - Topic: `home/keypad/display/set`
@@ -276,7 +285,7 @@ Behavior:
 - `OFF` or `SLEEP` turns the backlight off
 - `ON` or `WAKE` turns the backlight on
 - `TOGGLE` flips the current backlight state
-- A touch while sleeping wakes the display and does not trigger a UI action
+- A single tap wakes a display turned off by `OFF`, `SLEEP`, or `TOGGLE` and is consumed before it reaches the controls
 
 ## Build and Upload
 

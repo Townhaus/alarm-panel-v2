@@ -18,7 +18,8 @@ char weatherText[32] = "54° CLOUDY";
 uint8_t currentBrightness = BRIGHTNESS_FULL;
 DisplayState displayState = DisplayState::Active;
 uint32_t displayTimeoutSec = 0;
-uint32_t lastTouchActivityMs = 0, displayWakeIgnoreTouchUntilMs = 0, lastLvglTickMs = 0;
+bool displayAutoSleepEnabled = false;
+uint32_t lastTouchActivityMs = 0, lastLvglTickMs = 0;
 namespace {
 constexpr int W = 480, H = 320, scale = 2;
 SDL_Window *window;
@@ -27,7 +28,7 @@ SDL_Texture *texture;
 std::array<uint32_t, W * H> framebuffer;
 bool online = true, rejectPin = false, delayAck = false, partial = false;
 unsigned doorCommands = 0;
-bool mouseDown = false, ignoreUntilRelease = false;
+bool mouseDown = false;
 int mouseX = 0, mouseY = 0;
 uint32_t advance = 0;
 lv_obj_t *simStatus;
@@ -193,7 +194,37 @@ void smoke(const std::string &prefix) {
   click(100, 65); enterPin(); pump(180);
   require(std::strcmp(perimeterAlarmState, "disarmed") == 0, "next tap can open PIN entry");
   click(205, 20); showScreensaver(); pump(); capture(prefix + "-screensaver.bmp"); click(100, 65);
-  std::puts("PASS: real UI clicks, keypad, house, garage, Away, Night, rejected PIN, individual controls, sleep/wake, label fit");
+
+  showScreensaver();
+  advance += 29 * 60 * 1000;
+  displayAutoSleepEnabled = true;
+  pump();
+  require(displayState == DisplayState::Screensaver, "auto-sleep leaves idle clock on before 30 minutes");
+  advance += 61 * 1000;
+  displayAutoSleepEnabled = false;
+  pump();
+  require(displayState == DisplayState::Screensaver, "disabled auto-sleep leaves idle clock on");
+  displayAutoSleepEnabled = true;
+  pump();
+  require(displayState == DisplayState::AutoSleeping && currentBrightness == BRIGHTNESS_OFF,
+          "30 minutes of inactivity turns the backlight off");
+  beforeClose = doorCommands;
+  mouseX = 100; mouseY = 110; mouseDown = true; pump();
+  advance += 600;
+  pump();
+  require(displayState == DisplayState::AutoSleeping, "holding a touch does not wake the panel");
+  mouseDown = false; pump();
+  click(100, 110);
+  require(displayState == DisplayState::AutoSleeping, "an expired first tap cannot wake the panel");
+  click(100, 110);
+  require(displayState == DisplayState::Active && doorCommands == beforeClose,
+          "double tap wakes the display without activating a control");
+  advance += 30 * 60 * 1000;
+  pump();
+  require(displayState == DisplayState::AutoSleeping, "auto-sleep resumes after wake");
+  setState(0, "triggered");
+  require(displayState == DisplayState::Active, "triggered alarm wakes the auto-sleeping display");
+  std::puts("PASS: real UI clicks, keypad, house, garage, Away, Night, rejected PIN, individual controls, sleep/wake, auto-sleep, label fit");
 }
 }
 uint32_t millis() { return SDL_GetTicks() + advance; }
@@ -208,10 +239,6 @@ void resetIdleTimer() { lastTouchActivityMs = millis(); }
 void wakeDisplay() {
   if (displayState == DisplayState::Active) return;
   hideScreensaver(); currentBrightness = BRIGHTNESS_FULL; displayState = DisplayState::Active;
-  ignoreUntilRelease = true; resetIdleTimer();
-}
-void checkIdleTimeout() {
-  if (displayState == DisplayState::Active && displayTimeoutSec && millis() - lastTouchActivityMs >= displayTimeoutSec * 1000) showScreensaver();
 }
 void displayFlush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *colors) {
   for (int y = area->y1; y <= area->y2; ++y) for (int x = area->x1; x <= area->x2; ++x) {
@@ -221,10 +248,11 @@ void displayFlush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *colo
 }
 void touchRead(lv_indev_drv_t *, lv_indev_data_t *data) {
   data->point.x = mouseX; data->point.y = mouseY;
-  if (!mouseDown) ignoreUntilRelease = false;
-  if (mouseDown && mouseX < 240 && displayState != DisplayState::Active) { wakeDisplay(); ignoreUntilRelease = true; }
-  data->state = mouseDown && !ignoreUntilRelease ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
-  if (mouseDown && !ignoreUntilRelease) resetIdleTimer();
+  const bool panelTouch = mouseDown && mouseX < 240;
+  const bool wakeTouch = handleDisplayWakeTouch(panelTouch, millis());
+  const bool pressed = mouseDown && (!panelTouch || !wakeTouch);
+  data->state = pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+  if (panelTouch && pressed) resetIdleTimer();
 }
 bool executeAlarmAction(AlarmTarget target, AlarmAction action, const char *code) {
   if (!online) return false;

@@ -34,6 +34,25 @@ constexpr uint16_t MQTT_PORT_RUNTIME = Secrets::MQTT_PORT;
 constexpr const char *MQTT_USERNAME_RUNTIME = Secrets::MQTT_USERNAME;
 constexpr const char *MQTT_PASSWORD_RUNTIME = Secrets::MQTT_PASSWORD;
 constexpr const char *MQTT_CLIENT_ID_RUNTIME = Secrets::MQTT_CLIENT_ID;
+
+constexpr char AUTO_SLEEP_COMMAND_TOPIC[] = "home/keypad/display/auto_sleep/set";
+constexpr char AUTO_SLEEP_STATE_TOPIC[] = "home/keypad/display/auto_sleep/state";
+constexpr char AUTO_SLEEP_DISCOVERY_TOPIC[] = "homeassistant/switch/alarm_panel_auto_sleep/config";
+
+void publishAutoSleepState() {
+  mqttClient.publish(AUTO_SLEEP_STATE_TOPIC, displayAutoSleepEnabled ? "ON" : "OFF", true);
+}
+
+void publishAutoSleepDiscovery() {
+  char config[512];
+  const int length = snprintf(config, sizeof(config),
+      "{\"name\":\"Alarm panel auto-sleep display\",\"unique_id\":\"alarm_panel_auto_sleep\","
+      "\"command_topic\":\"%s\",\"state_topic\":\"%s\",\"availability_topic\":\"%s\"}",
+      AUTO_SLEEP_COMMAND_TOPIC, AUTO_SLEEP_STATE_TOPIC, Secrets::MQTT_TOPIC_STATUS);
+  if (length > 0 && static_cast<size_t>(length) < sizeof(config)) {
+    mqttClient.publish(AUTO_SLEEP_DISCOVERY_TOPIC, config, true);
+  }
+}
 #endif
 
 void parseWeatherMessage(const char *message) {
@@ -158,6 +177,28 @@ void mqttCallback(char *topic, byte *payload, unsigned int length) {
 
   Serial.printf("[MQTT] Received %s -> %s\n", topic, message);
 
+#if !defined(WOKWI_SIM)
+  if (strcmp(topic, AUTO_SLEEP_COMMAND_TOPIC) == 0) {
+    const bool enabled = strcasecmp(message, "ON") == 0;
+    if (!enabled && strcasecmp(message, "OFF") != 0) return;
+
+    if (enabled != displayAutoSleepEnabled) {
+      displayAutoSleepEnabled = enabled;
+      saveSettings();
+      if (!enabled && displayState == DisplayState::AutoSleeping) {
+        if (displayTimeoutSec) {
+          setDisplayBrightness(BRIGHTNESS_DIM);
+          displayState = DisplayState::Screensaver;
+        } else {
+          wakeDisplay();
+        }
+      }
+    }
+    publishAutoSleepState();
+    return;
+  }
+#endif
+
   if (strcmp(topic, Secrets::MQTT_TOPIC_DISPLAY_SET) == 0) {
     if (strcasecmp(message, "ON") == 0 || strcasecmp(message, "WAKE") == 0) {
       wakeDisplay();
@@ -170,7 +211,7 @@ void mqttCallback(char *topic, byte *payload, unsigned int length) {
       return;
     }
     if (strcasecmp(message, "TOGGLE") == 0) {
-      if (displayState == DisplayState::Sleeping) {
+      if (displayState == DisplayState::Sleeping || displayState == DisplayState::AutoSleeping) {
         wakeDisplay();
       } else {
         setDisplayBrightness(BRIGHTNESS_OFF);
@@ -246,6 +287,11 @@ bool connectMqtt() {
   mqttClient.publish(Secrets::MQTT_TOPIC_STATUS, "online", true);
   mqttClient.subscribe(Secrets::MQTT_TOPIC_DISPLAY_SET);
   mqttClient.subscribe(Secrets::MQTT_TOPIC_DISPLAY_TIMEOUT);
+#if !defined(WOKWI_SIM)
+  mqttClient.subscribe(AUTO_SLEEP_COMMAND_TOPIC);
+  publishAutoSleepState();
+  publishAutoSleepDiscovery();
+#endif
   mqttClient.subscribe(Secrets::MQTT_TOPIC_WEATHER_STATE);
   mqttClient.subscribe(Secrets::MQTT_TOPIC_GARAGE_DOOR_STATE);
   mqttClient.subscribe(Secrets::ALARMO_PERIMETER_STATE_TOPIC);
